@@ -1,0 +1,3 @@
+interface:
+  display_name: "FlockTrack 工作区"
+  short_description: "查询跟踪进度、定位和复核照片，确认后批量导出目标截图"

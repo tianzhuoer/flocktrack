@@ -1,0 +1,34 @@
+#!/bin/bash
+set -euo pipefail
+root="@ROOT@"
+uv="@UV@"
+skill="${CODEX_HOME:-$HOME/.codex}/skills/flocktrack-status"
+source_skill="$root/skills/flocktrack-status"
+if [[ $# == 1 ]]; then
+    case "$1" in
+        --install-orca)
+            mkdir -p "$(dirname "$skill")"
+            if [[ "$(readlink "$skill" || true)" != "$source_skill" ]]; then
+                if [[ -e "$skill" || -L "$skill" ]]; then
+                    echo "已有其他技能，未覆盖 $skill" >&2
+                    exit 1
+                fi
+                ln -s "$source_skill" "$skill"
+            fi
+            echo "已安装 ${skill}，请新建 Codex 对话。"
+            exit 0 ;;
+        --uninstall-tools)
+            if [[ "$(readlink "$skill" || true)" == "$source_skill" ]]; then
+                unlink "$skill"
+            fi
+            echo "已保留其他安装。终端命令由 Homebrew 管理。"
+            exit 0 ;;
+    esac
+fi
+envdir="$HOME/Library/Caches/FlockTrack/brew-@HASH@"
+if [[ ! -x "$envdir/bin/python" || ! -f "$envdir/.ready" ]]; then
+    "$uv" venv --managed-python --python 3.12 --allow-existing "$envdir" >&2
+    "$uv" pip sync --python "$envdir/bin/python" --only-binary :all: "$root/runtime.lock" >&2
+    touch "$envdir/.ready"
+fi
+exec "$envdir/bin/python" "$root/launcher.py" "$@"

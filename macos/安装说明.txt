@@ -1,0 +1,25 @@
+FlockTrack 0.1.0 Beta  ·  Apple Silicon
+
+请将 FlockTrack 拖到 Applications（应用程序），复制完成后推出磁盘映像。
+在应用程序中打开 FlockTrack，默认浏览器会打开本机工作区。
+在页面左上角点“选择文件夹”，选择包含 ARW、CR2 或 CR3 的目录。
+
+关闭浏览器标签页后，点击 Dock 中的 FlockTrack 可重新打开页面。
+待进度保存后，在 Dock 中右键点击 FlockTrack 并选择“退出”。
+
+本地浏览、模板跟踪和导出已内置运行环境。AI 跟踪需另配相应工具。
+使用 AI 功能会将照片局部交给所选服务。认种可能提交截图和拍摄位置。
+星级只读。工作进度保存在 ~/Library/Application Support/Flock Crop。
+
+可选安装（仅当前用户，双击使用无需安装以下两项）
+右键点击运行中的 FlockTrack Dock 图标，选择其中一项并确认。
+· 安装终端命令　打开新的 zsh 窗口，运行 flocktrack --help 或 flocktrack "/照片目录"。
+· 安装终端命令与 Orca 技能　同时为 Orca 中的 Codex 添加对话操作说明。
+  保持工作区打开，新建 Codex 对话，试问“FlockTrack 当前打开了哪个目录？”
+
+命令链接在 ~/.local/bin/flocktrack，安装时会向 ~/.zshrc 添加 PATH 配置。
+技能链接在 ~/.codex/skills/flocktrack-status。已有同名文件会保留并提示冲突。
+原位替换应用即可更新。移动或卸载前，在 Dock 菜单选择“移除命令与技能”，
+再将应用移到废纸篓。工作记录和导出照片会保留。
+
+本次为本地测试包，未经 Apple 公证。请勿关闭系统安全保护。

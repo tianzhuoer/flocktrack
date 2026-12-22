@@ -1,0 +1,774 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>FlockTrack · 锚点</title>
+<link rel="stylesheet" href="/static/workspace.css">
+<header><h1>FlockTrack</h1><button id="switchFolder" disabled>选择文件夹</button><span id="folderName"></span><small id="saved" role="status"></small><button id="resetBatch" disabled title="清空当前批次所有目标和标记，回到第一张照片">重置本批标记</button><select id="dateFilter" aria-label="拍摄日期" title="按照片的 EXIF 拍摄日期筛选" disabled>
+<option value="all">全部日期</option>
+</select><select id="starFilter" aria-label="星级筛选" disabled>
+<option value="all">全部照片</option><option value="1">所有带星</option><option value="0">未标星</option>
+<optgroup label="至少"><option value="2">≥ 2 星</option><option value="3">≥ 3 星</option><option value="4">≥ 4 星</option><option value="5">≥ 5 星</option></optgroup>
+<optgroup label="指定星级"><option value="=1">仅 1 星</option><option value="=2">仅 2 星</option><option value="=3">仅 3 星</option><option value="=4">仅 4 星</option><option value="=5">仅 5 星</option></optgroup>
+</select><small id="starCount" aria-live="polite"></small><select id="frames" aria-label="当前照片"></select></header>
+<section class="workspace"><aside><h2>跟踪目标</h2><small id="liveWindow" title="Orca 对话关联编号"></small><small id="windowInfo" hidden></small><select id="targets" aria-label="目标编号"></select><button id="add">＋ 新增目标</button><hr>
+<button id="draw">画关注区</button><button id="edit" disabled>校正鸟位</button><button id="seatBtn">标记目标鸭</button><button id="track" disabled>开始跟踪</button><section id="reviewPanel" hidden>
+<button id="review">下一张待复核</button>
+<details id="reviewDetails"><summary id="reviewSummary"></summary>
+<small>当前目标 · 全部日期和星级</small>
+<div id="reviewList"></div></details></section><button id="resume" hidden>继续未完成的跟踪</button>
+<hr><label>视图<select id="view"><option value="full">原图</option><option value="crop">核对截图</option><option value="stack">叠图</option></select></label>
+<label>放大倍率<input type="range" id="zoom" min="1" max="12" step=".001" value="1"></label><small id="trackHint">双指张开或合拢缩放照片。回车确认标记；已点选目标鸭时，开始跟踪会将局部连拍交给所选 agent。</small></aside>
+<main><div id="noMatches" hidden>没有符合筛选条件的照片<button id="clearStars">显示全部照片</button></div><div id="emptyWorkspace" hidden>
+<button id="openFolder">选择文件夹</button>
+<small>支持 ARW、CR2 和 CR3 照片</small>
+</div><div id="lamp" hidden>● 关注区失焦</div><canvas tabindex="0" aria-label="当前照片标记区"></canvas></main><aside><p id="progress" hidden></p><h2>当前照片</h2><p id="stars" data-rating="0">星级 未标星</p><p id="msg" role="status"></p><hr>
+<button id="manual" disabled>导出手工截图 JPG</button><button id="download" hidden>导出匹配截图 JPG</button><button id="one">导出当前目标</button><button id="all">导出全部目标</button><small>导出跳过标为模糊的照片。截图按目标编号另存，原图保留。</small><hr>
+<h2 id="trackingHeading">鸭头跟踪</h2>
+<fieldset id="trackingModes" aria-labelledby="trackingHeading">
+<label class="check"><input type="radio" name="trackingMode" value="template">纯模板匹配</label>
+<label class="check"><input type="radio" name="trackingMode" value="ai" checked>纯 AI</label>
+<label class="check"><input type="radio" name="trackingMode" value="hybrid">AI + 模板</label>
+</fieldset>
+<div id="visionSettings">
+<small id="visionAgentName" hidden></small><label id="agentField">Agent<select id="visionAgent" aria-label="视觉跟踪 agent"></select></label>
+<label>模型<select id="visionModel" aria-label="视觉跟踪模型"></select></label>
+</div>
+<small id="visionNote">正在读取可用的 agent 和模型。</small><hr>
+<h2>iNaturalist</h2><button id="identify" disabled>预览认种截图</button><details><summary>账号</summary><a href="https://www.inaturalist.org/users/api_token" target="_blank" rel="noreferrer">登录并获取令牌</a><label>账号 JWT<input type="password" autocomplete="off" id="jwt"></label><small id="authState"></small></details></aside></section>
+<dialog id="idDialog"><h2>认种截图预览</h2><img id="idImage" alt="将发送给 iNaturalist 的截图"><label id="sizeLabel">目标周围的范围<input id="idSize" type="range"></label><div id="placeBox" hidden><label>拍摄省份<input id="place" type="text" autocomplete="off" spellcheck="false" placeholder="拼音首字母，如 zj、sh" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="placeList"></label><ul id="placeList" role="listbox" hidden></ul><small id="placeNote"></small></div><p id="idDetails"></p><p id="idStatus" role="status"></p><ol id="choices"></ol><button id="sendId" disabled>发送截图，获取建议</button> <button id="closeId">关闭</button></dialog>
+<div id="cropPop" hidden><canvas></canvas><small>目标截图</small></div>
+<footer id="strip" aria-label="按拍摄时间排列的照片"></footer>
+<script src="/static/sequence.js"></script><script>
+const $=id=>document.getElementById(id),canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d');
+const workspaceKey=new URLSearchParams(location.search).get('workspace');
+function workspaceUrl(path){
+  const url=new URL(path,location.origin);
+  if(workspaceKey)url.searchParams.set('workspace',workspaceKey);
+  return url.href;
+}
+function workspaceFetch(path,options){return fetch(workspaceUrl(path),options)}
+$('openFolder').onclick=$('switchFolder').onclick=()=>run(async()=>{
+  await saving;
+  if(dirty||conflict)throw Error('当前进度尚未保存，暂时无法切换。');
+  const response=await workspaceFetch('/choose-folder',{
+    method:'POST',headers:{'Content-Type':'application/json'},body:'{}'
+  });
+  const result=await response.json();
+  if(!response.ok)throw Error(result.error);
+  if(result.cancelled)return;
+  await saving;
+  if(dirty||conflict)throw Error('当前进度尚未保存，暂时无法切换。');
+  const url=new URL(location.href);
+  url.searchParams.set('workspace',result.workspace);
+  location.replace(url.href);
+});
+let sequence=new Sequence(), active=1;
+const targets=new Map();
+let seat=null,marking=false;
+let im, rect, points=null, editing=false,start=null,busy=false,revision=0;
+const hideDownload=()=>$("download").hidden=true;
+const tell=s=>$('msg').textContent=s;
+let clock=null,tracking=false,processingFrames=[];
+function progress(text){
+  $('progress').hidden=!text;
+  $('progress').textContent=text;
+}
+function formatDuration(ms){
+  const total=Math.max(0,Math.round(ms/1000)),minutes=Math.floor(total/60),seconds=total%60;
+  return minutes?minutes+' 分 '+seconds+' 秒':seconds+' 秒';
+}
+function startClock(){
+  stopClock();
+  const began=performance.now();
+  clock={began,base:'',timer:setInterval(()=>{
+    if(clock)tick(clock.base);
+  },1000)};
+}
+function tick(base){
+  if(!clock){tell(base);return}
+  clock.base=base;
+  progress(base+' · 已用 '+formatDuration(performance.now()-clock.began));
+}
+function stopClock(){
+  if(!clock)return 0;
+  clearInterval(clock.timer);
+  const elapsed=performance.now()-clock.began;
+  clock=null;
+  return elapsed;
+}
+let batch,version,ready=false,dirty=false,saving=null,conflict=false;
+let drafts=new Map(), species=new Map();
+const captureMicros=[], captureDates=[], ratings=[], frameOptions=[];
+function setupDates(photos){
+  // EXIF records the camera's local date. Converting to UTC can shift it by a day.
+  for(const photo of photos)captureDates.push(photo.capturedAt?.slice(0,10)||'unknown');
+  const dates=new Set(captureDates);
+  const unknown=dates.delete('unknown');
+  const menu=$('dateFilter');
+  for(const day of [...dates].sort().reverse())menu.add(new Option(day,day));
+  if(unknown)menu.add(new Option('日期未知','unknown'));
+}
+
+let lastFrame=0;
+function matchesFilters(i,day=$('dateFilter').value,f=$('starFilter').value){
+  if(day!=='all'&&captureDates[i]!==day)return false;
+  const n=ratings[i]||0;
+  if(f==='all')return true;
+  if(f.startsWith('='))return n===Number(f.slice(1));
+  return f==='0'?n===0:n>=Number(f);
+}
+// Option values and tile positions always refer to the original sequence.
+function filterFrames(navigate=true){
+  hideTargetCrop();
+  const menu=$('frames'),prev=menu.value;
+  const visible=frameOptions.filter((option,i)=>{
+    const show=matchesFilters(i);
+    $('strip').children[i].hidden=!show;
+    return show;
+  });
+  menu.replaceChildren(...visible);
+  $('starCount').textContent=visible.length+' / '+frameOptions.length;
+  $('noMatches').hidden=visible.length!==0;
+  if(visible.length && matchesFilters(lastFrame))menu.value=String(lastFrame);
+  if(!navigate)return;
+  if(prev!==menu.value){load();save()}
+  else {
+    refresh();controls();
+    if(menu.length)$('strip').children[lastFrame]?.scrollIntoView({inline:'nearest',block:'nearest'});
+  }
+}
+$('dateFilter').onchange=$('starFilter').onchange=()=>filterFrames();
+$('clearStars').onclick=()=>{$('dateFilter').value=$('starFilter').value='all';filterFrames()};
+
+function starLabel(n){n=Math.max(0,Math.min(5,n|0));return n?'★'.repeat(n)+'☆'.repeat(5-n):'未标星'}
+function paintStars(){
+  const n=ratings[+$('frames').value]|0;
+  $('stars').dataset.rating=String(n);
+  $('stars').textContent='星级 '+starLabel(n);
+}
+let windowSeconds,areaLimit;
+function micros(stamp){
+  if(!stamp)return null;
+  const [seconds,fraction='']=stamp.split('.');
+  return Date.parse(seconds+'Z')*1000+Number(fraction.padEnd(6,'0'));
+}
+function snapshot(){
+  retain();
+  return {frame:lastFrame,active,targets:[...targets]};
+}
+function retain(){
+  targets.set(active,{anchors:[...sequence.anchors],results:[...sequence.results],drafts:[...drafts],pending:sequence.pending,species:[...species]});
+}
+function selectTarget(id){
+  active=id;
+  const target=targets.get(id)??{};
+  sequence=new Sequence();
+  sequence.anchors=new Map(target.anchors);
+  sequence.results=new Map(target.results);
+  sequence.pending=target.pending??null;
+  drafts=new Map(target.drafts);
+  species=new Map(target.species||[]);
+  retain();
+  $('targets').replaceChildren(...[...targets.keys()].map(n=>new Option('目标'+String(n).padStart(2,'0'),n)));
+  $('targets').value=id;
+  $('resume').hidden=!sequence.pending;
+}
+async function switchTarget(id){
+  retain();selectTarget(id);refresh();await load();save();
+}
+$('targets').onchange=()=>switchTarget(+$('targets').value);
+$('add').onclick=()=>switchTarget(Math.max(...targets.keys())+1);
+function save(){
+  if(!ready || conflict)return;
+  dirty=true;
+  if(saving)return saving;
+  saving=(async()=>{
+    while(dirty){
+      dirty=false;
+      $('saved').textContent='正在保存…';
+      const r=await workspaceFetch('/session',{method:'PUT',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({batch,version,state:snapshot()})});
+      if(!r.ok){conflict=r.status===409;throw Error(conflict?'另一个页面已更新，请刷新':'保存失败')}
+      version=(await r.json()).version;
+    }
+    $('saved').textContent='已保存到本机';
+  })().catch(e=>{dirty=true;$('saved').textContent=e.message;if(!conflict)setTimeout(()=>{if(dirty)save()},2000)})
+      .finally(()=>{saving=null});
+  return saving;
+}
+$('resetBatch').onclick=()=>run(async()=>{
+  // Finish pending automatic writes before replacing this batch at its current version.
+  await saving;
+  if(conflict)throw Error('另一个页面已更新进度，请刷新后再重置');
+  const response=await workspaceFetch('/session',{method:'PUT',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({batch,version,state:{frame:0,active:1,targets:[]}})});
+  if(!response.ok)throw Error(response.status===409?'进度已变化，请刷新后再重置':'重置未保存，请重试');
+  version=(await response.json()).version;
+  dirty=false;
+  targets.clear();
+  selectTarget(1);
+  start=pan=null;
+  spaceDown=false;
+  $('view').value='full';
+  $('zoom').value='1';
+  $('dateFilter').value=$('starFilter').value='all';
+  lastFrame=0;
+  filterFrames(false);
+  $('frames').value='0';
+  $('strip').scrollLeft=0;
+  stage.scrollTo(0,0);
+  await load();
+  $('saved').textContent='已保存到本机';
+  tell('本批标记已重置，可以从第一张重新画框。');
+});
+function saveDraft(){drafts.set(+$('frames').value,{rect,points,seat});save()}
+window.addEventListener('beforeunload',e=>{if(dirty||saving){e.preventDefault();e.returnValue=''}});
+function controls(){
+  $('openFolder').disabled=$('switchFolder').disabled=busy||!batch;
+  $('resetBatch').disabled=!ready||busy||conflict;
+  $('identify').disabled=busy||!im||(!rect&&!currentResult()?.download);
+  retain();
+  const available=t=>t.anchors.length||t.drafts.some(([,d])=>d.rect)||t.results.some(([,r])=>r.status==='成功');
+  $('one').disabled=busy||!available(targets.get(active));
+  $('all').disabled=busy||![...targets.values()].some(available);
+  for(const id of ['edit','track','seatBtn']) $(id).disabled=busy||!rect;
+  $('manual').disabled=busy||!rect||sequence.results.get(+$('frames').value)?.status==='模糊';
+  $('trackingModes').disabled=busy;
+  $('visionAgent').disabled=$('visionModel').disabled=busy||!vision.ready;
+  $('add').disabled=$('targets').disabled=$('draw').disabled=$('download').disabled=$('resume').disabled=busy||!ready;
+  $('dateFilter').disabled=$('starFilter').disabled=$('clearStars').disabled=!ready||(busy&&!tracking);
+  $('review').disabled=$('starFilter').disabled;
+  $('reviewList').inert=$('review').disabled;
+  $('frames').disabled=$('starFilter').disabled||!$('frames').length;
+  if(!$('frames').length)$('draw').disabled=true;
+  const frame=+$('frames').value;
+  const correction=needsReview(sequence.results.get(frame))||sequence.anchors.get(frame)?.correction;
+  $('track').textContent=correction&&rect?'从修正处继续跟踪':sequence.anchors.size?'从这个框继续跟踪':'开始跟踪';
+}
+function needsReview(result){
+  return Sequence.needsReview(result);
+}
+function rememberSpecies(frame, choice){
+  if(!choice?.name)return;
+  species.set(+frame,{zh:choice.zh||'',name:choice.name});
+  save();
+}
+function speciesOf(list, frame){
+  const own=list.get(+frame);
+  if(own?.zh||own?.name)return own;
+  let shared=null;
+  for(const choice of list.values())if(choice?.zh||choice?.name)shared=choice;
+  return shared;
+}
+function speciesCaption(frame){
+  const choice=speciesOf(species, frame);
+  if(!choice)return '';
+  return choice.zh?choice.zh+' · '+choice.name:choice.name;
+}
+function speciesFileLabel(targetId, frame){
+  const list=targetId===active?species:new Map((targets.get(targetId)||{}).species||[]);
+  const choice=speciesOf(list, frame);
+  if(!choice)return '';
+  return choice.zh||choice.name||'';
+}
+function targetCrop(r){
+  if(!r || r.present!==true)return null;
+  if(r.cropBox)return {box:r.cropBox,seat:r.seat};
+  if(!r.rect)return null;
+  const [x,y,w,h]=r.rect;
+  return {box:[x,y,x+w,y+h],seat:r.seat?[x+r.seat[0],y+r.seat[1]]:null};
+}
+let cropToken=0;
+function hideTargetCrop(){cropToken++;$('cropPop').hidden=true}
+$('strip').addEventListener('scroll',hideTargetCrop);
+function showTargetCrop(tile,frame){
+  const crop=targetCrop(sequence.results.get(frame));
+  const pop=$('cropPop');
+  if(!crop){hideTargetCrop();return}
+  const caption=speciesCaption(frame);
+  pop.querySelector('small').textContent=caption?'目标截图 · '+caption:'目标截图';
+  const token=++cropToken;
+  const [l,t,r,b]=crop.box.map(v=>Math.round(v));
+  const img=new Image();
+  img.onload=()=>{
+    if(token!==cropToken)return;
+    const view=pop.querySelector('canvas'),g=view.getContext('2d');
+    view.width=img.naturalWidth;view.height=img.naturalHeight;
+    g.drawImage(img,0,0);
+    if(crop.seat){
+      const sx=crop.seat[0]-l,sy=crop.seat[1]-t;
+      if(sx>=0&&sy>=0&&sx<view.width&&sy<view.height){
+        g.strokeStyle='#ffbd58';g.lineWidth=Math.max(2,view.width/70);
+        g.beginPath();g.arc(sx,sy,Math.max(10,view.width/16),0,Math.PI*2);g.stroke();
+      }
+    }
+    const scale=Math.min(340/view.width,220/view.height,1);
+    view.style.width=Math.round(view.width*scale)+'px';
+    view.style.height=Math.round(view.height*scale)+'px';
+    pop.hidden=false;
+    const box=tile.getBoundingClientRect(),w=pop.offsetWidth,h=pop.offsetHeight;
+    pop.style.left=Math.max(8,Math.min(box.left+box.width/2-w/2,innerWidth-w-8))+'px';
+    pop.style.top=Math.max(8,box.top-h-8)+'px';
+  };
+  img.onerror=()=>{if(token===cropToken){pop.hidden=true}};
+  img.src=workspaceUrl(`/crop-preview/${frame}?l=${l}&t=${t}&r=${r}&b=${b}`);
+}
+function reviewFrames(){
+  return [...sequence.results].filter(([,r])=>needsReview(r)).map(([i])=>i).sort((a,b)=>a-b);
+}
+function reviewInfo(i){
+  const r=sequence.results.get(i);
+  return {frame:i,status:r.status,reason:String(r.reason||r.status),hidden:!matchesFilters(i)};
+}
+function nextReview(step=1){
+  const ids=reviewFrames(),current=$('frames').value===''?-1:+$('frames').value;
+  return step>0?(ids.find(i=>i>current)??ids[0]):(ids.reverse().find(i=>i<current)??ids[0]);
+}
+async function openReview(i){
+  if(i===undefined||!needsReview(sequence.results.get(i)))throw Error('该照片已不在当前目标的待复核清单中');
+  if((busy&&!tracking)||start||conflict)throw Error('请先完成当前操作或处理保存冲突');
+  if(!matchesFilters(i)){
+    if(!matchesFilters(i,$('dateFilter').value,'all'))$('dateFilter').value='all';
+    if(!matchesFilters(i))$('starFilter').value='all';
+    filterFrames(false);
+  }
+  $('view').value='full';
+  $('frames').value=String(i);
+  const loading=load(),expected=revision;
+  save();
+  await loading;
+  if(revision!==expected||!im)throw Error('照片未能打开或已切换，请重新核对');
+}
+function visitReview(i){openReview(i).catch(e=>tell(e.message))}
+$('review').onclick=()=>visitReview(nextReview());
+function renderReviews(){
+  const ids=reviewFrames();
+  $('reviewPanel').hidden=!ids.length;
+  $('reviewSummary').textContent='待复核清单（'+ids.length+'）';
+  const list=$('reviewList');
+  const scroll=list.scrollTop;
+  list.replaceChildren();
+  ids.forEach((i,n)=>{
+    const item=reviewInfo(i),btn=document.createElement('button');
+    const time=frameOptions[i].dataset.capturedAt||'拍摄时间未知';
+    btn.textContent=(n+1)+'. '+frameOptions[i].dataset.name+'\n'+time.replace('T',' ')+'\n'+item.status+
+      (item.hidden?' · 筛选外':'')+(item.reason===item.status?'':'\n'+item.reason);
+    btn.setAttribute('aria-current',String($('frames').value===String(i)));
+    btn.onclick=()=>visitReview(i);
+    list.append(btn);
+  });
+  list.scrollTop=scroll;
+}
+function refresh(){
+  renderReviews();
+  const selected=$('frames').length?+$('frames').value:-1;
+  const selectedTime=captureMicros[selected];
+  let count=0;
+  for(const option of frameOptions){
+    const r=sequence.results.get(+option.value);
+    const tile=$('strip').children[+option.value];
+    if(tile){
+      const time=captureMicros[+option.value];
+      const eligible=+option.value!==selected && selectedTime!=null && time!=null && Math.abs(time-selectedTime)<=windowSeconds*1_000_000;
+      if(eligible)count++;
+      tile.classList.toggle('time-eligible',eligible);
+      tile.classList.toggle('selected',+option.value===selected);
+      tile.lastChild.textContent=['★'.repeat(ratings[+option.value]||0),r?[r.status==='模糊'?'● 模糊':r.status,r.present===true?'目标在':r.present===false?'目标不在':'',candidateTag(r)].filter(Boolean).join(' · '):eligible?'时间符合':'未处理'].filter(Boolean).join(' · ');
+    }
+    option.text=option.dataset.name+(ratings[+option.value]?' · '+'★'.repeat(ratings[+option.value]):'')+(r?' · '+r.status:'')+(needsReview(r)?' · 待手动处理':'');
+  }
+  const info=$('windowInfo');
+  info.hidden=selected<0;
+  if(!info.hidden){
+    const name=frameOptions[selected]?.dataset.name??'';
+    info.textContent=selectedTime==null?'当前照片缺少拍摄时间':name+' 前后 '+windowSeconds+' 秒 · '+count+' 张相邻照片';
+  }
+  if($('frames').options.length) paintStars();
+}
+const pageHost=new URLSearchParams(location.search).get('host');
+let vision={agents:[],models:[],agent:'',model:'',chooseAgent:true,ready:false},visionLock=false;
+function trackingMode(){return $('trackingModes').querySelector(':checked').value}
+function visionName(){return vision.agents.find(a=>a.id===vision.agent)?.name||'所选 agent'}
+function paintVision(){
+  visionLock=true;
+  $('agentField').hidden=!vision.chooseAgent;
+  $('visionAgentName').hidden=vision.chooseAgent;
+  $('visionAgentName').textContent='Agent：'+visionName();
+  $('visionAgent').replaceChildren(...vision.agents.map(a=>new Option(a.name,a.id)));
+  if(vision.agents.some(a=>a.id===vision.agent))$('visionAgent').value=vision.agent;
+  $('visionModel').replaceChildren(...vision.models.map(m=>new Option(m.label,m.id)));
+  if(vision.models.some(m=>m.id===vision.model))$('visionModel').value=vision.model;
+  visionLock=false;
+  paintTrackingMode();
+}
+function paintTrackingMode(){
+  const mode=trackingMode();
+  $('visionSettings').hidden=mode==='template';
+  const descriptions={
+    template:'本机逐帧匹配，匹配不稳时停下。',
+    ai:'AI 直接看图并定位鸭头。',
+    hybrid:'模板先给出候选点，AI 看图确认或修正。',
+  };
+  $('visionNote').textContent=descriptions[mode];
+  $('trackHint').textContent='画好关注区后，点「标记目标鸭」并点击鸭头，再开始跟踪。';
+  controls();
+}
+async function loadVision(){
+  const r=await workspaceFetch('/vision'+(pageHost?'?host='+encodeURIComponent(pageHost):''));
+  const j=await r.json();
+  if(!r.ok)throw Error(j.error||'读取视觉跟踪设置失败');
+  vision={...j,ready:true};paintVision();
+}
+async function saveVision(){
+  const body={agent:$('visionAgent').value,model:$('visionModel').value};
+  if(pageHost)body.host=pageHost;
+  const r=await workspaceFetch('/vision',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const j=await r.json();
+  if(!r.ok)throw Error(j.error||'保存视觉跟踪设置失败');
+  vision={...j,ready:true};paintVision();
+}
+$('visionAgent').onchange=()=>{if(!visionLock)run(saveVision)};
+$('visionModel').onchange=()=>{if(!visionLock)run(saveVision)};
+const savedMode=localStorage.getItem('flock-tracking-mode')??
+  (localStorage.getItem('flock-template-only')==='1'?'template':
+   localStorage.getItem('flock-head-template')==='1'?'hybrid':'ai');
+for(const option of $('trackingModes').elements){
+  if(option.value===savedMode)option.checked=true;
+}
+function updateTrackingMode(){
+  paintTrackingMode();
+  if(trackingMode()!=='template'&&!vision.ready&&!visionLoading){
+    visionLoading=true;
+    loadVision().catch(e=>tell(e.message)).finally(()=>{visionLoading=false});
+  }
+}
+let visionLoading=false;
+$('trackingModes').onchange=()=>{
+  localStorage.setItem('flock-tracking-mode',trackingMode());
+  updateTrackingMode();
+};
+updateTrackingMode();
+async function api(extra){const r=await workspaceFetch('/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({frame:+$('frames').value,rect,seat,...(pageHost?{host:pageHost}:{}),...extra})});const j=await r.json();if(!r.ok)throw Error(j.error);return j}
+const stage=document.querySelector('main');
+let inspection=null;
+function currentResult(){return inspection??sequence.results.get(+$('frames').value)}
+function resultRect(r){
+  if(rect)return rect;
+  if(!r?.cropBox)return null;
+  const [l,t,right,bottom]=r.cropBox;
+  return [l,t,right-l,bottom-t];
+}
+function focusResult(){
+  if(!im||$('view').value!=='full')return;
+  const box=resultRect(currentResult());
+  if(!box||box[2]<2||box[3]<2)return;
+  const fit=Math.min((stage.clientWidth-12)/im.width,(stage.clientHeight-12)/im.height);
+  zoom.value=String(Math.max(1,Math.min(+zoom.max,.62*Math.min(stage.clientWidth/(box[2]*fit),stage.clientHeight/(box[3]*fit)))));
+  paint();
+  const shown=canvas.getBoundingClientRect(),view=stage.getBoundingClientRect(),scale=shown.width/im.width;
+  stage.scrollBy(shown.left+(box[0]+box[2]/2)*scale-(view.left+view.width/2),shown.top+(box[1]+box[3]/2)*scale-(view.top+view.height/2));
+}
+function paint(){
+  if(!im)return;
+  const r=currentResult(),mode=$('view').value;
+  const box=rect??r?.cropBox?.map((v,i,a)=>i<2?v:v-a[i-2]);
+  const cropped=editing||marking||(mode!=='full'&&!!box);
+  const region=cropped?box:[0,0,im.width,im.height];
+  canvas.hidden=!region;
+  $('lamp').hidden=r?.status!=='模糊';
+  if(!region)return;
+  let [x,y,w,h]=region;
+  if(!rect && mode==='stack' && r?.matrix){
+    x=r.quad[0][0];y=r.quad[0][1];w=r.quad[2][0]-x;h=r.quad[2][1]-y;
+  }
+  canvas.width=Math.max(1,Math.round(w));canvas.height=Math.max(1,Math.round(h));
+  const fit=Math.min((stage.clientWidth-12)/w,(stage.clientHeight-12)/h);
+  canvas.style.width=Math.max(1,w*fit*+$('zoom').value)+'px';
+  ctx.drawImage(im,-x,-y);
+  const color=id=>'hsl('+((id*137+25)%360)+' 85% 65%)';
+  if(!cropped){
+    const index=+$('frames').value;
+    for(const [id,t] of targets){
+      const draft=new Map(t.drafts).get(index);
+      const result=id===active?currentResult():new Map(t.results).get(index);
+      const b=id===active&&rect?rect:draft?.rect??result?.cropBox?.map((v,i,a)=>i<2?v:v-a[i-2]);
+      if(!b)continue;
+      const failed=needsReview(result)&&!draft?.rect&&!(id===active&&rect);
+      const unit=1/fit/(+$('zoom').value);
+      ctx.strokeStyle=failed?'#ffae54':color(id);ctx.lineWidth=3*unit;
+      if(failed)ctx.setLineDash([7*unit,4*unit]);
+      ctx.strokeRect(...b);ctx.setLineDash([]);
+      ctx.fillStyle=color(id);ctx.font=(16/fit/(+$('zoom').value))+'px sans-serif';ctx.fillText(failed?(result.referenceOnly?'锚点原位置':'待核对框'):'目标'+id,b[0],Math.max(24,b[1]-6));
+    }
+  }
+  if(needsReview(r)&&!rect){
+    const unit=1/fit/(+$('zoom').value);
+    if(r.environmentBox){
+      const [a,,b]=r.environmentBox;
+      ctx.strokeStyle='#77c9ff';ctx.lineWidth=unit;ctx.strokeRect(a[0]-x,a[1]-y,b[0]-a[0],b[1]-a[1]);
+    }
+    for(const [px,py] of r.expectedPoints??[]){
+      ctx.strokeStyle='#ffbf64';ctx.lineWidth=1.5*unit;ctx.beginPath();ctx.arc(px-x,py-y,4*unit,0,2*Math.PI);ctx.stroke();
+    }
+    for(const [px,py] of r.observedPoints??[]){
+      ctx.fillStyle='#74e6f2';ctx.fillRect(px-x-1.5*unit,py-y-1.5*unit,3*unit,3*unit);
+    }
+  }
+  if(editing)for(const [a,b] of points){ctx.beginPath();ctx.arc(a,b,4,0,2*Math.PI);ctx.strokeStyle='#ffde58';ctx.lineWidth=2;ctx.stroke()}
+  const mark=rect&&seat?[rect[0]+seat[0],rect[1]+seat[1]]:r?.seat;
+  if(mark && r?.status!=='模糊'){
+    ctx.beginPath();ctx.arc(mark[0]-x,mark[1]-y,Math.max(4,8/fit),0,2*Math.PI);ctx.strokeStyle='#ffbd58';ctx.lineWidth=Math.max(1,2/fit);ctx.stroke();
+  }
+}
+const zoom=$('zoom');
+function zoomAt(value,x,y){
+  if(!im||canvas.hidden)return;
+  const before=canvas.getBoundingClientRect();
+  if(!before.width||!before.height)return;
+  const u=(x-before.left)/before.width,v=(y-before.top)/before.height;
+  const old=+zoom.value;
+  zoom.value=Math.max(+zoom.min,Math.min(+zoom.max,value));
+  canvas.style.width=before.width*(+zoom.value/old)+'px';
+  const after=canvas.getBoundingClientRect();
+  stage.scrollBy(after.left+u*after.width-x,after.top+v*after.height-y);
+}
+let gestureBase=null;
+stage.addEventListener('wheel',e=>{
+  if(!e.ctrlKey)return;
+  e.preventDefault();
+  if(gestureBase!==null)return;
+  const unit=e.deltaMode===1?16:e.deltaMode===2?stage.clientHeight:1;
+  zoomAt(+zoom.value*Math.exp(-e.deltaY*unit*.012),e.clientX,e.clientY);
+},{passive:false});
+stage.addEventListener('gesturestart',e=>{e.preventDefault();gestureBase=+zoom.value},{passive:false});
+stage.addEventListener('gesturechange',e=>{
+  e.preventDefault();
+  if(gestureBase!==null)zoomAt(gestureBase*e.scale,e.clientX,e.clientY);
+},{passive:false});
+stage.addEventListener('gestureend',e=>{e.preventDefault();gestureBase=null},{passive:false});
+$('zoom').oninput=paint;
+$('view').onchange=()=>{editing=false;marking=false;paint()};
+window.addEventListener('resize',paint);
+$('seatBtn').onclick=()=>{editing=false;marking=true;canvas.focus({preventScroll:true});paint();tell('点击框内要看的那只鸟。')};
+function showFrame(r){
+  displayedResult=r;
+  hideDownload();
+  if(r?.download&&r.status!=='模糊'){$('download').href=workspaceUrl(r.download);$('download').hidden=false}
+paint();controls();tell(r ? [r.status,r.partial?'部分出框':'',r.present===true?'目标在':r.present===false?'目标不在':'',r.reason,traceNote(r),r.expectedPoints?'橙圈＝预计鸟位；青点＝当前检测鸟位':'',needsReview(r)?'请检查原图，重新画框后继续跟踪':''].filter(Boolean).join(' · ') : tracking?'此照片暂无跟踪结果。':'在原图上拖出关注区。');
+}
+async function trackingChanged(){
+  refresh();
+  if(im && displayedResult!==currentResult())showFrame(currentResult());
+  await save();
+}
+let displayedResult;
+async function load(){inspection=null;canvas.hidden=true;$('lamp').hidden=true;refresh();hideDownload();const n=++revision;rect=null;points=null;seat=null;marking=false;editing=false;im=null;controls();
+if(!$('frames').length){
+  $('stars').textContent='星级 —';$('stars').dataset.rating='0';tell('');return;
+}
+lastFrame=+$('frames').value;
+const pic=new Image();pic.src=workspaceUrl('/photo/'+$('frames').value);try{await pic.decode()}catch{
+  if(n===revision)tell('照片读取失败，请切换照片后重试。');
+  return;
+}
+if(n!==revision)return;im=pic;
+const index=+$('frames').value, r=sequence.results.get(index), anchor=drafts.get(index)??sequence.anchors.get(index);
+if(anchor?.rect){seat=anchor.seat??null;rect=anchor.rect.slice();points=anchor.points?.map(p=>p.slice())??null}
+showFrame(r);
+focusResult();
+$('strip').children[index]?.scrollIntoView({inline:'nearest',block:'nearest'});
+  // Older saved failures lack geometry. Re-evaluate for display without changing the saved sequence.
+  if(!tracking&&!rect&&needsReview(r)&&!r.cropBox&&!r.quad){
+    const anchors=[...sequence.anchors.keys()].sort((a,b)=>a-b);
+    const ref=anchors.filter(i=>i<=index).at(-1)??anchors[0];
+    if(ref===undefined)return;
+    const a=sequence.anchors.get(ref);
+    tell('正在用已有锚点计算调试框…');
+    try{
+      const preview=await api({frame:ref,next:index,rect:a.rect,points:a.points,seat:a.seat,previewOnly:true});
+      if(n!==revision||rect)return;
+      inspection=preview;paint();focusResult();
+      tell('本次试算（'+frameOptions[ref].dataset.name+'） · '+preview.status+' · '+preview.reason+
+          (preview.expectedPoints?'。橙圈＝预计鸟位；青点＝当前检测鸟位。':''));
+    }catch(e){if(n===revision)tell('调试框计算失败：'+e.message)}
+  }
+}
+function pos(e){const b=canvas.getBoundingClientRect();return [Math.max(0,Math.min(canvas.width-1,Math.round((e.clientX-b.left)*canvas.width/b.width))),Math.max(0,Math.min(canvas.height-1,Math.round((e.clientY-b.top)*canvas.height/b.height)))]}
+function box(p){const w=Math.abs(p[0]-start[0]),h=Math.abs(p[1]-start[1]),k=Math.min(1,Math.sqrt(areaLimit/Math.max(1,w*h)));const dx=Math.trunc((p[0]-start[0])*k),dy=Math.trunc((p[1]-start[1])*k);if(k<1)tell('已达到关注区面积上限');return [start[0]+Math.min(0,dx),start[1]+Math.min(0,dy),Math.abs(dx),Math.abs(dy)]}
+let spaceDown=false,pan=null;
+window.addEventListener('keydown',e=>{if(e.code==='Space'&&(e.target===document.body||e.target===canvas)){spaceDown=true;e.preventDefault()}});
+window.addEventListener('keyup',()=>{spaceDown=false});
+window.addEventListener('keydown',e=>{
+  if(e.key!=='Enter'||e.isComposing||e.repeat||busy||start||!rect||!im||document.querySelector('dialog[open]'))return;
+  if(e.target!==document.body&&e.target!==canvas)return;
+  e.preventDefault();
+  const index=+$('frames').value;
+  const correcting=needsReview(sequence.results.get(index));
+  sequence.confirm(index,{rect:rect.slice(),points:points?.map(p=>p.slice())??null,seat:seat?.slice()??null});
+  editing=false;marking=false;
+  saveDraft();refresh();controls();paint();
+  if(correcting){
+    inspection=null;hideDownload();
+    progress('已确认修正 · 剩余 '+reviewFrames().length+' 张待复核');
+    tell('已设为新锚点。点击「从修正处继续跟踪」补齐相邻照片。');
+  }else tell('标记完成，已设为当前目标的锚点。');
+});
+canvas.onpointerdown=e=>{if(!im||(busy&&!tracking))return;canvas.focus({preventScroll:true});
+if(spaceDown||tracking){pan=[e.clientX,e.clientY,stage.scrollLeft,stage.scrollTop];canvas.setPointerCapture(e.pointerId);return}
+hideDownload();const p=pos(e);
+if(marking){seat=p;marking=false;saveDraft();paint();tell('已标记目标鸭座位。');return}
+if(!editing && $('view').value!=='full')return;if(editing){const distances=points.map(q=>Math.hypot(q[0]-p[0],q[1]-p[1]));const d=Math.min(...distances);if(d<=7)points.splice(distances.indexOf(d),1);else points.push(p);saveDraft();paint();tell('当前 '+points.length+' 个鸟位，可直接重试匹配。');return}start=p;canvas.setPointerCapture(e.pointerId)};
+canvas.onpointermove=e=>{if(pan){stage.scrollTo(pan[2]+pan[0]-e.clientX,pan[3]+pan[1]-e.clientY)}else if(start){rect=box(pos(e));paint()}};
+canvas.onpointerup=e=>{pan=null;if(!start)return;rect=box(pos(e));start=null;points=null;seat=null;if(Math.min(...rect.slice(2))<1)rect=null;saveDraft();paint();controls()};
+async function run(fn,isTracking=false){
+  if(busy)return;
+  busy=true;
+  tracking=isTracking;
+  if(tracking){
+    start=null;
+    marking=editing=false;
+    progress('准备跟踪…');
+    paint();
+  }
+  controls();
+  try{await fn()}
+  catch(e){if(tracking)progress(e.message);else tell(e.message)}
+  finally{
+    tracking=busy=false;
+    $('resume').hidden=!sequence.pending;controls();
+  }
+}
+$('edit').onclick=()=>run(async()=>{if(points===null)points=(await api({})).points;editing=!editing;canvas.focus({preventScroll:true});paint();tell(editing?'点已有圆圈删除，点漏掉的鸟补上。':'已回到原图。')});
+$('draw').onclick=()=>{editing=false;marking=false;$('view').value='full';paint();tell('拖拽重画关注区。')};
+function candidateTag(r){
+  if(r?.trackingMode==='template')return '纯模板';
+  const c=r?.headCandidate;
+  if(!c) return '';
+  return c.available?(c.reliable?'模板候选':'模板候选不稳'):'模板无候选';
+}
+function traceNote(r){
+  if(!r?.vision) return '';
+  const call=r.vision.called?(r.vision.mode==='batch'?'已与同批照片一次交给 '+(r.vision.agent||'模型'):'已交给 '+(r.vision.agent||'模型')):'未调用模型';
+  const c=r.headCandidate;
+  const cand=!c?'':c.available?'模板候选 '+c.seat.map(v=>Math.round(v)).join(',')+'，'+(c.reliable?'可靠性较高':'可靠性不足'+(c.issues?.length?'（'+c.issues.join('、')+'）':'')):'模板无有效候选'+(c.issues?.length?'（'+c.issues.join('、')+'）':'');
+  const finalPoint=r.seat?'最终点 '+r.seat.map(v=>Math.round(v)).join(','):'';
+  return [cand,finalPoint,call].filter(Boolean).join('；');
+}
+async function matchFrames(frames){
+  processingFrames=frames.slice(0,trackingMode()==='template'?6:1);
+  try{return await analyzeFrames(frames)}
+  finally{processingFrames=[]}
+}
+async function analyzeFrames(frames){
+  const anchor=sequence.anchors.get(sequence.pending.index);
+  const j=frames[0];
+  const name=frameOptions[j].dataset.name;
+  const mode=trackingMode();
+  if(mode==='template'){
+    const reference=sequence.pending.vision;
+    if(!reference?.seat)throw Error('请先标记要做纯模板匹配的目标鸭');
+    tick('本机模板正在匹配 '+name);
+    return api({frame:reference.frame,origin:sequence.pending.index,nexts:frames.slice(0,6),
+      rect:reference.rect,points:reference.points,seat:reference.seat,templateOnly:true});
+  }
+  if(!anchor?.seat){
+    tick('正在匹配 '+name);
+    return api({frame:sequence.pending.index,next:j,rect:anchor.rect,points:anchor.points,seat:anchor.seat??null,visualAgent:false});
+  }
+  tick((mode==='hybrid'?visionName()+' 正在确认 ':visionName()+' 正在查看 ')+name);
+  return api({frame:sequence.pending.index,next:j,rect:anchor.rect,points:anchor.points,seat:anchor.seat,visualAgent:true,headTemplate:mode==='hybrid'});
+}
+$('resume').onclick=()=>run(async()=>{
+  $('resume').hidden=true;
+  startClock();
+  try{
+    await sequence.finish(matchFrames,trackingChanged);
+    progress('已完成续跑 · 用时 '+formatDuration(stopClock()));
+  }catch(e){stopClock();throw e}
+},true);
+async function exportItems(items){
+  if(!items.length){tell('没有可以导出的截图。');return}
+  const response=await workspaceFetch('/export-set',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({items})});
+  const result=await response.json();
+  if(!response.ok)throw Error(result.error);
+  tell('已导出 '+result.count+' 张 JPG 到 '+result.path);
+}
+function exportItem(target,url,frame){return {target,key:url.split('/').pop(),species:speciesFileLabel(target,frame)}}
+$('manual').onclick=()=>run(async()=>{
+  const r=await api({action:'manual-export'});
+  await exportItems([exportItem(active,r.download,+$('frames').value)]);
+});
+$('download').onclick=()=>run(async()=>{
+  const frame=+$('frames').value,r=sequence.results.get(frame);
+  if(r?.download&&r.status!=='模糊')await exportItems([exportItem(active,r.download,frame)]);
+});
+function collectExportItems(all){
+  retain();
+  const items=[];
+  for(const [id,state] of targets){
+    if(!all && id!==active)continue;
+    const selected=new Map();
+    const results=new Map(state.results);
+    for(const [frame,r] of results){
+      if(r.status==='成功' && r.download)selected.set(frame,exportItem(id,r.download,frame));
+    }
+    for(const [frame,mark] of [...state.anchors,...state.drafts]){
+      if(!mark.rect||results.get(frame)?.status==='模糊')continue;
+      selected.set(frame,{target:id,frame,rect:mark.rect,species:speciesFileLabel(id,frame)});
+    }
+    for(const [,item] of [...selected].sort(([a],[b])=>a-b))items.push(item);
+  }
+  return items;
+}
+async function exportTargets(all){
+  await exportItems(collectExportItems(all));
+}
+$('one').onclick=()=>run(()=>exportTargets(false));
+$('all').onclick=()=>run(()=>exportTargets(true));
+$('track').onclick=()=>run(async()=>{
+  const i=+$('frames').value;
+  // Keep the original anchor even if the viewer changes before detection returns.
+  const anchor={rect:rect.slice(),seat:seat?.slice()??null,points:points?.map(p=>p.slice())??null};
+  if(trackingMode()==='template'&&!anchor.seat){
+    progress('请先点「标记目标鸭」，再点击要跟踪的鸭头。');
+    return;
+  }
+  if(!anchor.seat && (anchor.points??(await api({frame:i,...anchor})).points).length<2){
+    progress('可辨鸟位不足。可点选目标鸭，用 '+visionName()+' 跟踪；也可扩大框后重试。');
+    return;
+  }
+  $('resume').hidden=true;
+  startClock();
+  try{
+    await sequence.propagate(i,anchor,frameOptions.length,
+      matchFrames,trackingChanged);
+  }catch(e){stopClock();throw e}
+  const stops=reviewFrames();
+  const elapsed='用时 '+formatDuration(stopClock());
+  progress((stops.length?'跟踪结束。请打开左侧待复核清单。':'跟踪结束。')+elapsed);
+},true);
+$('frames').onchange=()=>{load();save()};
+Promise.all(['/frames?metadata=1','/session'].map(url=>workspaceFetch(url).then(r=>{if(url.startsWith('/frames'))windowSeconds=Number(r.headers.get('X-Window-Seconds'));return r.json()}))).then(async ([photos,session])=>{ batch=session.batch;areaLimit=session.areaLimit;
+$('folderName').title=session.folder;
+$('folderName').textContent=session.folder?(session.folder.split('/').pop()||'/'):'';
+$('switchFolder').textContent=session.folder?'切换文件夹':'选择文件夹';
+$('switchFolder').disabled=busy;
+setupDates(photos);
+version=session.version;const state=session.state; for(const [id,target] of state.targets??[[1,state]])targets.set(id,{anchors:[],drafts:[],results:[],...target});selectTarget(state.active??1);photos.forEach(({name,capturedAt,rating},i)=>{ratings[i]=rating||0;captureMicros[i]=micros(capturedAt);const opt=new Option(name,i);opt.dataset.name=name;opt.dataset.capturedAt=capturedAt||'';frameOptions.push(opt);$('frames').add(opt);
+const tile=document.createElement('button'),img=document.createElement('img'),label=document.createElement('span'),status=document.createElement('small');
+img.loading='lazy';img.src=workspaceUrl('/thumb/'+i);img.alt='';label.textContent=name;const stamp=document.createElement(capturedAt?'time':'span');
+stamp.className='capture-time';
+if(capturedAt){
+  stamp.dateTime=capturedAt;
+  stamp.title=capturedAt.replace('T',' ');
+  stamp.textContent=capturedAt.split('T')[1].replace(/(\.\d{3})000$/,'$1');
+}else stamp.textContent='拍摄时间未知';
+tile.append(img,label,stamp,status);
+tile.onpointerenter=()=>showTargetCrop(tile,i);
+tile.onpointerleave=hideTargetCrop;
+tile.onclick=()=>{if(!busy||tracking){$('frames').value=i;load();save()}};
+$('strip').append(tile)});if(photos.length){const demo=photos.findIndex(p=>p.name==='DSC03672.ARW');$('frames').selectedIndex=state.frame??Math.max(0,demo);ready=true;$('starCount').textContent=photos.length+' / '+photos.length;await load();$('saved').textContent=version?'已恢复本机进度':'本机自动保存';
+if(sequence.pending){$('resume').hidden=false}}else{
+  canvas.hidden=true;
+  $('emptyWorkspace').hidden=false;
+  controls();
+  if(session.folder)tell('目录里没有 ARW、CR2 或 CR3。');
+}})
+</script><script src="/static/identify.js"></script><script src="/static/live-status.js"></script></html>
